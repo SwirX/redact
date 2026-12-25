@@ -190,12 +190,36 @@ class CanvasRenderer {
     this.context.clearRect(0, 0, this.canvas.width, this.canvas.height);
   }
 }
+const sheetCss = "position:absolute;background:var(--color-archive);box-shadow:var(--shadow-sheet);";
+const panelSets = {
+  lift: [0, 1, 2].map((n) => ({
+    css: `${sheetCss}inset:-3%;border-top:14px solid var(--color-document);background:var(--color-${["sage-wash", "archive", "paper"][n]})`,
+    from: "translateY(112%) rotate(3deg)", to: "translateY(-112%) rotate(-3deg)", delay: n * 60
+  })),
+  bars: [0, 1, 2, 3, 4, 5].map((n) => ({
+    css: `position:absolute;left:0;right:0;top:${n * 180}px;height:182px;background:var(--color-ink)`,
+    from: `translateX(${n % 2 ? 101 : -101}%)`, to: `translateX(${n % 2 ? -101 : 101}%)`, delay: n * 28
+  })),
+  doors: [-1, 1].map((side) => ({
+    css: `${sheetCss}top:0;bottom:0;width:50.2%;${side < 0 ? "left" : "right"}:0;background:var(--color-sage-wash)`,
+    from: `translateX(${side * 102}%)`, to: `translateX(${side * 102}%)`, delay: 0, fixed: true
+  })),
+  fan: [0, 1, 2].map((n) => ({
+    css: `${sheetCss}inset:-6%;transform-origin:0% 100%;background:var(--color-${["archive", "sage-wash", "document"][n]})`,
+    from: "rotate(-92deg)", to: "rotate(92deg)", delay: n * 75
+  })),
+  shutters: [0, 1, 2, 3, 4, 5, 6, 7].map((n) => ({
+    css: `position:absolute;top:0;bottom:0;left:${n * 240}px;width:241px;background:var(--color-${n % 2 ? "sage-wash" : "archive"})`,
+    from: "scaleX(0)", to: "scaleX(0)", delay: n * 30
+  }))
+};
 class TransitionManager {
   constructor(element) {
     this.element = element;
   }
-  run(swap, { paper: paper2 = true, backwards = false } = {}) {
+  run(swap, { paper: paper2 = true, backwards = false, variant } = {}) {
     this.finish();
+    if (panelSets[variant]) return this.runPanels(swap, panelSets[variant], backwards);
     const element = this.element;
     this.pending = swap;
     this.direction = backwards ? -1 : 1;
@@ -219,12 +243,50 @@ class TransitionManager {
       uncover.onfinish = () => this.finish();
     };
   }
+  runPanels(swap, set, backwards) {
+    const element = this.element;
+    this.pending = swap;
+    element.hidden = false;
+    element.classList.remove("paper");
+    element.classList.add("panels");
+    const ordered = backwards ? [...set].reverse() : set;
+    const nodes = ordered.map((panel) => {
+      const node = document.createElement("i");
+      node.style.cssText = panel.css;
+      element.append(node);
+      return node;
+    });
+    const token = this.token = (this.token ?? 0) + 1;
+    const play = (entering) => Promise.all(nodes.map((node, index) => {
+      const panel = ordered[index];
+      const away = entering ? panel.from : panel.to;
+      const rest = panel.css.includes("transform-origin") ? "rotate(0deg)" : "translate(0px, 0px)";
+      const still = away.startsWith("scale") ? "scaleX(1)" : rest;
+      const frames = entering ? [{ transform: away }, { transform: still }] : [{ transform: still }, { transform: away }];
+      const animation = node.animate(frames, {
+        duration: entering ? 300 : 360, delay: ordered[index].delay, fill: "both", easing: "cubic-bezier(.6,.05,.25,1)"
+      });
+      this.panelAnimations.push(animation);
+      return animation.finished;
+    }));
+    this.panelAnimations = [];
+    play(true).then(() => {
+      if (token !== this.token) return;
+      this.commit();
+      return play(false).then(() => token === this.token && this.finish());
+    }).catch(() => {});
+  }
   commit() {
     const swap = this.pending;
     this.pending = null;
     swap?.();
   }
   finish() {
+    this.token = (this.token ?? 0) + 1;
+    this.panelAnimations?.forEach((animation) => animation.cancel());
+    this.panelAnimations = [];
+    this.element.replaceChildren();
+    this.element.classList.remove("panels");
     this.animation?.cancel();
     this.animation = null;
     this.commit();
@@ -1026,7 +1088,7 @@ class Presentation {
       }
     };
     if (this.motionOff) swap();
-    else this.transition.run(swap, { paper: this.index !== 0, backwards: index < this.index });
+    else this.transition.run(swap, { paper: this.index !== 0, backwards: index < this.index, variant: this.slides[index].definition.transition });
   }
   replay() {
     this.transition.finish();
@@ -1145,6 +1207,7 @@ const features = [
 ];
 const featureSlide = {
   name: "Fonctionnalités envisagées",
+  transition: "lift",
   className: "ext features",
   steps: ["Six extensions du produit", "Ce qui reste gratuit"],
   durations: [560, 460],
@@ -1165,8 +1228,9 @@ const plans = [
 ];
 const pricing = {
   name: "Modèle économique",
+  transition: "bars",
   className: "ext pricing",
-  steps: ["Quatre offres", "Hypothèses à valider"],
+  steps: ["Quatre offres", "L’offre Équipe"],
   durations: [560, 460],
   markup: `
     ${title("06 / MODÈLE ÉCONOMIQUE", "Gratuit pour essayer. Payant pour travailler.")}
@@ -1177,16 +1241,16 @@ const pricing = {
         <p class="plan-who">${who}</p>
         <ul>${items.map((item) => `<li>${item}</li>`).join("")}</ul>
       </article>`).join("")}
-    </div>
-    <p class="ext-takeaway" data-from="1" hidden>Prix hypothétiques, à tester auprès de RH, de juristes et d’indépendants avant le lancement.</p>`
+    </div>`
 };
 const sectorGroups = [
-  ["Secteur principal", [["Édition de logiciels", "Activité de Redact (NMA 58.29, à confirmer)"], ["Cybersécurité", "Protection des données avant le partage"]]],
+  ["Secteur principal", [["Édition de logiciels", "Concevoir et vendre le logiciel"], ["Cybersécurité", "Protection des données avant le partage"]]],
   ["Secteurs adjacents", [["Gestion documentaire", "PDF, numérisation, archivage"], ["LegalTech et RH numérique", "Dossiers, contrats, candidatures"], ["Intelligence artificielle", "Détection, OCR, usage sûr des assistants"]]],
-  ["Marchés utilisateurs", [["Entreprises et droit", "Cibles principales"], ["Services RH", "Cas d’usage de la démonstration"], ["Banque, assurance, santé, administration", "Extension envisagée, cycles de vente longs"]]]
+  ["Marchés utilisateurs", [["Entreprises et droit", "Cibles principales"], ["Services RH", "Cas d’usage de la démonstration"], ["Banque, assurance, santé, administration", "Extension envisagée"]]]
 ];
 const sectors = {
   name: "Secteurs d’activité",
+  transition: "doors",
   className: "ext sectors",
   steps: ["Secteurs concernés", "Dépendances"],
   durations: [560, 460],
@@ -1212,11 +1276,13 @@ const chain = [
 ];
 const valueChain = {
   name: "Chaîne de valeur",
+  transition: "fan",
   className: "ext chain",
   steps: ["Le parcours du document", "Amont et aval"],
   durations: [560, 460],
   markup: `
     ${title("08 / CHAÎNE DE VALEUR", "Le dernier contrôle avant l’envoi.")}
+    <div class="chain-doc" aria-hidden="true"><i></i><i></i><i></i></div>
     <ol class="chain-flow ext-body">
       ${chain.map(([glyph, name, text], index) => `<li class="${index === 1 ? "chain-here" : ""}">
         ${icon(glyph)}<h3>${name}</h3><p>${text}</p>${index === 1 ? "<span>Notre place</span>" : ""}
@@ -1235,14 +1301,15 @@ const impacts = [
 ];
 const impactSlide = {
   name: "Impacts attendus",
+  transition: "shutters",
   className: "ext impacts",
-  steps: ["Quatre impacts", "Indicateurs à mesurer"],
+  steps: ["Quatre impacts", "Indicateurs"],
   durations: [560, 460],
   markup: `
     ${title("09 / IMPACTS ATTENDUS", "Ce que Redact change.")}
     <div class="impact-grid ext-body">
       ${impacts.map(([glyph, name, text, measure]) => `<article class="impact">
-        ${icon(glyph)}<div><h3>${name}</h3><p>${text}</p><span data-from="1" hidden><i>À mesurer</i>${measure}</span></div>
+        ${icon(glyph)}<div><h3>${name}</h3><p>${text}</p><span data-from="1" hidden><i>Indicateur</i>${measure}</span></div>
       </article>`).join("")}
     </div>`
 };
@@ -1864,8 +1931,80 @@ button:disabled { cursor: default; }
 .app-back:hover { background: var(--color-archive); }
 .ext .slide-title { font-size: 80px; text-wrap: nowrap; }
 .ext .ext-body { margin-top: 52px; }
-.ext[data-step='0'][data-animated] .ext-body,
-.ext[data-step='1'][data-animated] [data-from] { animation: rise .48s var(--ease-out) both; }
+.transition.panels { background: none; border: 0; box-shadow: none; overflow: hidden; }
+
+/* Fonctionnalités: cards dealt from one stack */
+.feature:nth-child(3n+1) { --dx: 560px; --turn: -7deg; }
+.feature:nth-child(3n+2) { --dx: 0px; --turn: 3deg; }
+.feature:nth-child(3n) { --dx: -560px; --turn: 8deg; }
+.feature:nth-child(-n+3) { --dy: 144px; }
+.feature:nth-child(n+4) { --dy: -144px; }
+.features[data-step='0'][data-animated] .feature { animation: deal .7s calc(.3s + var(--order, 0) * 90ms) both var(--ease-out); }
+.feature:nth-child(2) { --order: 1; } .feature:nth-child(3) { --order: 2; } .feature:nth-child(4) { --order: 3; }
+.feature:nth-child(5) { --order: 4; } .feature:nth-child(6) { --order: 5; }
+@keyframes deal { from { transform: translate(var(--dx), var(--dy)) rotate(var(--turn)); box-shadow: var(--shadow-sheet); } }
+.features .ext-takeaway { position: relative; width: max-content; }
+.features .ext-takeaway::after { content: ''; position: absolute; inset: -2px -6px; background: var(--color-ink); transform: scaleX(0); transform-origin: right; }
+.features[data-step='1'][data-animated] .ext-takeaway::after { animation: uncover .9s .15s both cubic-bezier(.6,0,.25,1); }
+@keyframes uncover { from { transform: scaleX(1); } to { transform: scaleX(0); } }
+
+/* Modèle économique: columns grow, prices are stamped, one offer lifts */
+.pricing[data-step='0'][data-animated] .plan { animation: grow-up .6s var(--delay) both var(--ease-out); }
+.pricing[data-step='0'][data-animated] .plan-price { animation: stamp .32s calc(var(--delay) + .5s) both cubic-bezier(.3,1.5,.5,1); }
+.plan:nth-child(1) { --delay: .25s; } .plan:nth-child(2) { --delay: .37s; }
+.plan:nth-child(3) { --delay: .49s; } .plan:nth-child(4) { --delay: .61s; }
+.plan-price { transform-origin: left center; }
+@keyframes grow-up { from { clip-path: inset(100% 0 0 0); } to { clip-path: inset(0); } }
+@keyframes stamp { from { opacity: 0; transform: scale(1.7) rotate(-7deg); } }
+.pricing[data-step='1'] .plan:not(.plan-primary) { opacity: .5; }
+.pricing[data-step='1'] .plan-primary { transform: translateY(-20px) scale(1.035); box-shadow: var(--shadow-sheet); }
+.pricing[data-step='1'][data-animated] .plan:not(.plan-primary) { animation: dim .45s both; }
+.pricing[data-step='1'][data-animated] .plan-primary { animation: lift-plan .55s both cubic-bezier(.3,1.35,.5,1); }
+@keyframes dim { from { opacity: 1; } }
+@keyframes lift-plan { from { transform: none; box-shadow: none; } }
+
+/* Secteurs: folders open from left to right, then entries file in */
+.sectors[data-step='0'][data-animated] .sector { animation: open-across .55s var(--delay) both cubic-bezier(.6,0,.25,1); }
+.sectors[data-step='0'][data-animated] .sector li { animation: file-in .4s calc(var(--delay) + .35s + var(--row) * 90ms) both var(--ease-out); }
+.sector:nth-child(1) { --delay: .25s; } .sector:nth-child(2) { --delay: .5s; } .sector:nth-child(3) { --delay: .75s; }
+.sector li { --row: 0; } .sector li:nth-child(2) { --row: 1; } .sector li:nth-child(3) { --row: 2; }
+@keyframes open-across { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0); } }
+@keyframes file-in { from { opacity: 0; transform: translateX(-28px); } }
+.dependencies b { width: max-content; padding-right: 6px; background: linear-gradient(var(--color-highlight), var(--color-highlight)) left bottom / 100% 38% no-repeat; }
+.sectors[data-step='1'][data-animated] .dependencies b { animation: highlight .6s var(--delay) both var(--ease-out); }
+.dependencies p:nth-child(1) { --delay: .1s; } .dependencies p:nth-child(2) { --delay: .35s; } .dependencies p:nth-child(3) { --delay: .6s; }
+@keyframes highlight { from { background-size: 0% 38%; } }
+
+/* Chaîne de valeur: the document travels to our step */
+.chain-doc { position: absolute; z-index: 2; left: 714px; top: 205px; width: 66px; height: 84px; padding: 16px 10px; background: var(--color-document); border: 1px solid var(--color-accent); box-shadow: var(--shadow-sheet); transform: rotate(6deg); }
+.scene > .chain-doc { position: absolute; }
+.chain-doc i { display: block; height: 6px; margin-bottom: 10px; background: var(--color-border); }
+.chain-doc i:nth-child(2) { background: var(--color-ink); }
+.chain[data-step='0'][data-animated] .chain-doc { animation: travel 1.1s .65s both cubic-bezier(.55,0,.3,1); }
+@keyframes travel { from { opacity: 0; transform: translateX(-430px) rotate(-8deg); } 15% { opacity: 1; } 55% { transform: translate(-200px, -44px) rotate(2deg); } }
+.chain[data-step='0'][data-animated] .chain-doc i:nth-child(2) { animation: black-out .3s 1.8s both; }
+@keyframes black-out { from { background: var(--color-border); } }
+.chain[data-step='0'][data-animated] .chain-flow li { animation: pop .42s var(--delay) both cubic-bezier(.3,1.3,.5,1); }
+.chain-flow li:nth-child(1) { --delay: .25s; } .chain-flow li:nth-child(2) { --delay: .4s; }
+.chain-flow li:nth-child(3) { --delay: .55s; } .chain-flow li:nth-child(4) { --delay: .7s; }
+@keyframes pop { from { opacity: 0; transform: scale(.86); } }
+.chain[data-step='1'][data-animated] .chain-sides p:first-child { animation: from-left .55s both var(--ease-out); }
+.chain[data-step='1'][data-animated] .chain-sides p:last-child { animation: from-right .55s .15s both var(--ease-out); }
+@keyframes from-left { from { opacity: 0; transform: translateX(-90px); } }
+@keyframes from-right { from { opacity: 0; transform: translateX(90px); } }
+
+/* Impacts: a dossier unfolds, then each indicator is unmasked */
+.impact-grid { perspective: 1800px; }
+.impact:nth-child(odd) { transform-origin: right center; --fold: -88deg; }
+.impact:nth-child(even) { transform-origin: left center; --fold: 88deg; }
+.impacts[data-step='0'][data-animated] .impact { animation: unfold .7s var(--delay) both var(--ease-out); }
+.impact:nth-child(-n+2) { --delay: .3s; } .impact:nth-child(n+3) { --delay: .55s; }
+@keyframes unfold { from { opacity: 0; transform: rotateY(var(--fold)); } }
+.impact span { position: relative; }
+.impact span::after { content: ''; position: absolute; inset: 9px 0 -4px; background: var(--color-ink); transform: scaleX(0); transform-origin: right; }
+.impacts[data-step='1'][data-animated] .impact span::after { animation: uncover .7s var(--reveal) both cubic-bezier(.6,0,.25,1); }
+.impact:nth-child(1) { --reveal: .1s; } .impact:nth-child(2) { --reveal: .3s; }
+.impact:nth-child(3) { --reveal: .5s; } .impact:nth-child(4) { --reveal: .7s; }
 .ext-takeaway { margin-top: 34px; font: 480 36px / 1.2 var(--font-serif); letter-spacing: -.02em; }
 .feature-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 22px; }
 .feature, .plan, .sector, .impact { background: var(--color-document); border: 1px solid var(--color-border); }
